@@ -22,3 +22,13 @@ to rebuild the days from Nov 12 2026, which had been saved too early.
 
 Base's history from before Beezie's migration is not here: Beezie's feed no longer lists
 it, so it can only be imported from the site's old store.
+
+## The Market tab's sales
+
+`market.mjs` reads every buy and sale on Beezie's marketplace from Solana (the
+marketplace program's transactions; `marketTx.mjs` picks out the sales: listings
+bought and offers accepted). Sales are kept in `kv/market/<month>.json` and published as
+`data/market.json` (all) and `data/market-recent.json` (the newest) on `snapshots`.
+Nothing is asked of Beezie: card names are on chain, and player names come from the
+pulls already counted. A first run reads the whole history, 600 transactions a run
+(about 12,500 Helius credits once; a few hundred a day after).

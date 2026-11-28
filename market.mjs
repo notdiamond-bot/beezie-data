@@ -1,0 +1,202 @@
+// Every sale on Beezie's marketplace, read from Solana, for the site's Market tab.
+//
+//   HELIUS_RPC_URL=<solana rpc> node market.mjs
+//
+// Each run lists the marketplace program's transactions since the last one read
+// (one call), reads each (one credit; a few hundred a day), and keeps the sales:
+// kv/market/<month>.json, card names in kv/market_cards.json, progress in
+// kv/market_state.json. Nothing is asked of Beezie: sales and card names come
+// from the chain, and player names from the pulls already counted.
+//
+// It then writes data/market.json (every sale) and data/market-recent.json (the
+// newest, which the page re-reads), published with the summaries. They are written
+// even when the node can't be reached, from what is already kept.
+//
+// A first run reads the program's whole history, MARKET_MAX_TX at a time.
+
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { MARKET_PROGRAM, readCardName, readSales } from './marketTx.mjs';
+
+const RPC = process.env.HELIUS_RPC_URL;
+const MAX_TX = Number(process.env.MARKET_MAX_TX) || 600;
+const REQUESTS_PER_SECOND = Number(process.env.MARKET_RPS) || 8; // under the plan's 10
+const SAVE_EVERY = 200;
+const RECENT = 150;
+
+const here = (path) => new URL(path, import.meta.url);
+const STATE = here('./kv/market_state.json');
+const CARDS = here('./kv/market_cards.json');
+const MONTHS = here('./kv/market/');
+const readJson = (url, fallback) => (existsSync(url) ? JSON.parse(readFileSync(url, 'utf8')) : fallback);
+const writeWhole = (url, value) => {
+  const tmp = new URL(`${url.href}.tmp`);
+  writeFileSync(tmp, JSON.stringify(value));
+  renameSync(tmp, url);
+};
+mkdirSync(MONTHS, { recursive: true });
+mkdirSync(here('./data/'), { recursive: true });
+
+let calls = 0;
+let lastAt = 0;
+async function rpc(method, params) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const wait = lastAt + 1000 / REQUESTS_PER_SECOND - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastAt = Date.now();
+    calls += 1;
+    const res = await fetch(RPC, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: AbortSignal.timeout(20_000),
+    }).catch(() => null);
+    if (!res || res.status === 429 || res.status >= 500) {
+      // A node that says how long to wait is believed.
+      const asked = Number(res?.headers.get('retry-after')) * 1000 || 0;
+      await new Promise((r) => setTimeout(r, Math.max(asked, 1000 * (attempt + 1))));
+      continue;
+    }
+    const body = await res.json();
+    if (body.error) throw new Error(`${method}: ${body.error.message}`);
+    return body.result;
+  }
+  throw new Error(`${method}: the node kept refusing`);
+}
+
+// month -> { sales: [[at, mint, seller, buyer, price, kind, signature, ix]] }
+const months = new Map(
+  readdirSync(MONTHS)
+    .filter((f) => /^\d{4}-\d{2}\.json$/.test(f))
+    .map((f) => [f.slice(0, 7), readJson(new URL(f, MONTHS))])
+);
+const state = readJson(STATE, { lastSig: null, readThrough: 0 });
+const cards = readJson(CARDS, {});
+const seen = new Set([...months.values()].flatMap((m) => m.sales.map((s) => `${s[6]}:${s[7]}`)));
+
+function keep(signature, sale) {
+  const id = `${signature}:${sale.ix}`;
+  if (seen.has(id)) return false;
+  seen.add(id);
+  const month = new Date(sale.at).toISOString().slice(0, 7);
+  if (!months.has(month)) months.set(month, { sales: [] });
+  months.get(month).sales.push([sale.at, sale.mint, sale.seller, sale.buyer, sale.price, sale.kind, signature, sale.ix]);
+  months.get(month).changed = true;
+  return true;
+}
+
+function save() {
+  for (const [month, held] of months) {
+    if (!held.changed) continue;
+    held.sales.sort((a, b) => a[0] - b[0]);
+    writeWhole(new URL(`${month}.json`, MONTHS), { sales: held.sales });
+    delete held.changed;
+  }
+  writeWhole(STATE, state);
+}
+
+async function readNew() {
+  // Newest first from the node, back to the last one read.
+  const found = [];
+  let before;
+  for (;;) {
+    const batch = await rpc('getSignaturesForAddress', [
+      MARKET_PROGRAM,
+      { limit: 1000, ...(before ? { before } : {}), ...(state.lastSig ? { until: state.lastSig } : {}) },
+    ]);
+    found.push(...batch);
+    if (batch.length < 1000) break;
+    before = batch[batch.length - 1].signature;
+  }
+  const oldestFirst = found.reverse();
+  const todo = oldestFirst.slice(0, MAX_TX);
+  let read = 0;
+  let added = 0;
+  for (const entry of todo) {
+    if (!entry.err) {
+      const tx = await rpc('getTransaction', [entry.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0 }]);
+      // Not served yet: stop here, so it is read next time rather than missed.
+      if (!tx) break;
+      for (const sale of readSales(tx)) if (keep(entry.signature, sale)) added += 1;
+    }
+    state.lastSig = entry.signature;
+    state.readThrough = entry.blockTime * 1000;
+    read += 1;
+    if (read % SAVE_EVERY === 0) {
+      save();
+      console.log(`  ${read}/${todo.length} read, ${added} sales`);
+    }
+  }
+  // How much of the history is still to be read (0 once caught up).
+  state.behind = oldestFirst.length - read;
+  save();
+  console.log(`market: ${read} transactions read, ${added} new sales, ${state.behind} still to read`);
+}
+
+async function nameCards() {
+  const wanted = [...new Set([...months.values()].flatMap((m) => m.sales.map((s) => s[1])))].filter((mint) => !(mint in cards));
+  for (let i = 0; i < wanted.length; i += 100) {
+    const mints = wanted.slice(i, i + 100);
+    const { value } = await rpc('getMultipleAccounts', [mints, { encoding: 'base64' }]);
+    // A card since redeemed has no name left on chain: the page looks it up.
+    mints.forEach((mint, n) => (cards[mint] = readCardName(value[n]?.data?.[0])));
+  }
+  if (wanted.length) writeWhole(CARDS, cards);
+}
+
+// Usernames from the pulls already counted, which are kept under each wallet's
+// first ten characters. A wallet not here is looked up by the page.
+function knownNames() {
+  const names = {};
+  for (const dir of ['./base-days/', './kv/']) {
+    if (!existsSync(here(dir))) continue;
+    for (const file of readdirSync(here(dir)).filter((f) => /\d{4}-\d{2}-\d{2}\.json$/.test(f)).sort()) {
+      Object.assign(names, readJson(new URL(file, here(dir)), {}).names || {});
+    }
+  }
+  return names;
+}
+
+// Wallets and cards are listed once and referred to by position, which roughly
+// halves the file. A sale: [at, card, seller, buyer, price, offer?, signature].
+function pack(sales, names, behind) {
+  const wallets = new Map();
+  const mints = new Map();
+  const indexOf = (map, key) => (map.has(key) ? map.get(key) : map.set(key, map.size).size - 1);
+  const rows = sales.map(([at, mint, seller, buyer, price, kind, signature]) => [
+    at,
+    indexOf(mints, mint),
+    indexOf(wallets, seller),
+    indexOf(wallets, buyer),
+    price,
+    kind === 'offer' ? 1 : 0,
+    signature,
+  ]);
+  return {
+    updatedAt: Date.now(),
+    readThrough: state.readThrough,
+    behind,
+    cards: [...mints.keys()].map((mint) => [mint, cards[mint] || null]),
+    wallets: [...wallets.keys()].map((wallet) => [wallet, names[wallet.slice(0, 10)] || null]),
+    sales: rows,
+  };
+}
+
+if (RPC) {
+  try {
+    await readNew();
+    await nameCards();
+  } catch (error) {
+    save();
+    console.log(`market: stopped early: ${error.message}`);
+  }
+} else {
+  console.log('HELIUS_RPC_URL not set; publishing the sales already kept');
+}
+
+// Newest first.
+const all = [...months.values()].flatMap((m) => m.sales).sort((a, b) => b[0] - a[0]);
+const names = knownNames();
+const behind = state.behind || 0;
+writeWhole(here('./data/market.json'), pack(all, names, behind));
+writeWhole(here('./data/market-recent.json'), pack(all.slice(0, RECENT), names, behind));
+console.log(`market: ${all.length} sales published; ${calls} calls`);

@@ -65,6 +65,17 @@ jobs:
           cat /tmp/paid-loop.log || true
           node paid.mjs || true
           ./publish-paid.sh || true
+      # Buys and sales on Beezie's marketplace, read from Solana, for the Market tab.
+      # After the paid reads, so the two never share the node's rate limit. A long
+      # history is read 600 transactions a run until caught up. It writes
+      # data/market*.json even when the node can't be reached, so a failure here
+      # never drops the tab's files from the published snapshot.
+      - name: Marketplace sales
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
+        run: node market.mjs
       - name: Save
         run: |
           git config user.name "beezie-data[bot]"
