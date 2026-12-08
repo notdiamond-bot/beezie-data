@@ -52,10 +52,18 @@ for (const claw of live) {
   // The lowest stock since the last refill; held through a restock, when the count climbs.
   const low = Math.min(before?.low ?? before?.stock ?? now_.stock, now_.restocking ? Infinity : now_.stock);
   now_.low = Number.isFinite(low) ? low : now_.stock;
+  // A restock only counts once the claw has been closed to play. Beezie marks a
+  // claw "restocking soon" while it can still be played, and slabs can show up
+  // before it closes (7 Dec, 4:48 PM, Wildcard: 340 -> 364 while open).
+  // Without a closure, stock rising is not a restock and the log must not reset.
+  now_.sawPaused = Boolean(before?.sawPaused) || Boolean(claw.isPaused);
   // When the refill's slabs were first seen in stock. Not restockStartedAt: the
   // mark goes on while the machine is still empty, and a pull can follow it.
-  if (now_.restocking && now_.stock - now_.low >= RISE) now_.landedAt = before?.landedAt ?? now;
-  if (before && !now_.restocking && now_.stock - (before.low ?? before.stock) >= RISE) {
+  if (now_.restocking && now_.sawPaused && now_.stock - now_.low >= RISE) now_.landedAt = before?.landedAt ?? now;
+  const rose = before && !now_.restocking && now_.stock - (before.low ?? before.stock) >= RISE;
+  // Stock came up on a claw that never closed: not a restock. Take it as the new floor.
+  if (rose && !now_.sawPaused) now_.low = now_.stock;
+  if (rose && now_.sawPaused) {
     // Dated by when its slabs were first seen (checks are a minute or two apart).
     // If no check caught that, by the first play after the earlier check, below.
     const at = before.landedAt ?? null;
@@ -63,6 +71,7 @@ for (const claw of live) {
     restockState.history[claw.key] = [...(restockState.history[claw.key] || []), at ?? now];
     if (at === null) restockState.dating[claw.key] = before.at || now - 10 * 60_000;
     now_.low = now_.stock;
+    now_.sawPaused = false;
     console.log(`restock: ${claw.key} ${before.low ?? before.stock} -> ${now_.stock}`);
   }
   // Slabs are in but the restocking mark is still on: published now, not a check or
