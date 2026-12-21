@@ -11,6 +11,8 @@ if [ ! -f "$WIN" ] || [ $(( $(date +%s) - $(stat -c %Y "$WIN") )) -ge "${WINDOW_
   node log-window.mjs "$WIN.tmp" && mv "$WIN.tmp" "$WIN" || true
 fi
 [ -f "$WIN" ] && cp "$WIN" /tmp/paid/data/log-window.json
+# The newest sales, for the home page.
+[ -f data/market-recent.json ] && cp data/market-recent.json /tmp/paid/data/
 cd /tmp/paid
 git init -q -b paid
 git config user.name "beezie-data[bot]"

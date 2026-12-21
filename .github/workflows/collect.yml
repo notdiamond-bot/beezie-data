@@ -124,5 +124,6 @@ jobs:
           while [ $(( $(date +%s) - STARTED )) -lt 90 ]; do
             sleep 15
             node paid.mjs || true
+            node market.mjs || true
             ./publish-paid.sh || true
           done

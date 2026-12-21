@@ -8,6 +8,8 @@ while [ ! -f /tmp/paid-stop ]; do
   while [ "$(date +%s)" -lt "$next" ] && [ ! -f /tmp/paid-stop ]; do sleep 1; done
   [ -f /tmp/paid-stop ] && break
   node paid.mjs || true
+  # New marketplace sales too, one after the other so they share the node's rate limit.
+  node market.mjs || true
   ./publish-paid.sh || true
 done
 touch /tmp/paid-done
