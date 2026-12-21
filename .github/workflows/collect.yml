@@ -108,7 +108,7 @@ jobs:
           git commit -qm "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" snapshots
       # Runs start every two minutes, so without this no label is published for
-      # the rest of each one. Reads and publishes on until 105 seconds in. What it
+      # the rest of each one. Reads and publishes on until 90 seconds in. What it
       # adds to kv/ is not saved (the save is done): the next run reads those few
       # payments again from the saved state.
       - name: Keep reading payments until the next run
@@ -121,7 +121,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ -n "$HELIUS_RPC_URL" ] || exit 0
-          while [ $(( $(date +%s) - STARTED )) -lt 105 ]; do
+          while [ $(( $(date +%s) - STARTED )) -lt 90 ]; do
             sleep 15
             node paid.mjs || true
             ./publish-paid.sh || true
