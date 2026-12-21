@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      # When this run began: the last step reads payments until just before the next.
+      - run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
       # The branch's newest commit, not the one current when this run was queued:
       # a run that waited behind another would otherwise start from data already
       # replaced, and its save would clash with the newer state files.
@@ -25,20 +27,20 @@ jobs:
         with:
           ref: main
       # What players actually paid (promos, free plays, Beezie credits), read from
-      # Solana, for the Claw Log's labels. Read now, then again every PAID_EVERY_S (30)
+      # Solana, for the Claw Log's labels. Read now, then again every PAID_EVERY_S (20)
       # seconds in the background for as long as the summaries step takes (it can
       # be minutes), publishing to the `paid` branch each time: a label shows about
       # a minute after the play. Each read costs one Helius signature call, so a
       # shorter gap spends more credits. Needs the HELIUS_RPC_URL secret; without
       # it paid.mjs does nothing.
-      - name: Actual prices and the Claw Log window, now and every 30 seconds
+      - name: Actual prices and the Claw Log window, now and every 20 seconds
         continue-on-error: true
         timeout-minutes: 3
         env:
           HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
           # Where a fresh start begins reading: midnight Pacific, Nov 13.
           PAID_BACKFILL_FROM: '2026-11-13T08:00:00Z'
-          PAID_EVERY_S: '30'
+          PAID_EVERY_S: '20'
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node paid.mjs || true
@@ -105,3 +107,22 @@ jobs:
           git add data
           git commit -qm "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" snapshots
+      # Runs start every two minutes, so without this no label is published for
+      # the rest of each one. Reads and publishes on until 105 seconds in. What it
+      # adds to kv/ is not saved (the save is done): the next run reads those few
+      # payments again from the saved state.
+      - name: Keep reading payments until the next run
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
+          PAID_BACKFILL_FROM: '2026-11-13T08:00:00Z'
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [ -n "$HELIUS_RPC_URL" ] || exit 0
+          while [ $(( $(date +%s) - STARTED )) -lt 105 ]; do
+            sleep 15
+            node paid.mjs || true
+            ./publish-paid.sh || true
+          done
