@@ -40,8 +40,8 @@ const CLAWS = [
 ];
 const PLAY_SIZES = new Set(CLAWS.flatMap((c) => Array.from({ length: c.max }, (_, i) => (i + 1) * c.priceUsd * 1e6)));
 
-const KEEP_S = 4 * 86_400;
-const BACKFILL_S = 3 * 86_400;
+const KEEP_S = 8 * 86_400;
+const BACKFILL_S = 8 * 86_400;
 const CHUNK = 100_000;
 const CHUNKS_PER_RUN = 12;
 const BLOCK_S = 0.17;
