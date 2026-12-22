@@ -125,5 +125,6 @@ jobs:
             sleep 15
             node paid.mjs || true
             node market.mjs || true
+            node speculate.mjs || true
             ./publish-paid.sh || true
           done

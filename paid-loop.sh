@@ -10,6 +10,8 @@ while [ ! -f /tmp/paid-stop ]; do
   node paid.mjs || true
   # New marketplace sales too, one after the other so they share the node's rate limit.
   node market.mjs || true
+  # And who paid for Speculate's plays (Elysium).
+  node speculate.mjs || true
   ./publish-paid.sh || true
 done
 touch /tmp/paid-done
