@@ -3,17 +3,18 @@
 //   node speculate.mjs
 //
 // Speculate players pay in USDC on Elysium (Kinetiq's chain), to a wallet that
-// Speculate runs for each Beezie claw; seconds later that wallet's play shows up
+// Speculate runs for its Beezie claws (one wallet for all four; the amount, the
+// claw's price times the pulls, says which); seconds later that wallet's play shows up
 // on Solana, from one shared wallet, as "Speculate user". So the Solana side
 // cannot tell players apart, but the Elysium side can: the sender of each
 // payment is the player's own wallet.
 //
 // This reads those payments (public RPC, no key) and writes data/speculate.json,
 // which the workflow publishes on the `paid` branch with the labels:
-//   { updatedAt, readThrough, payers: [address], claws: { '<claw key>': { pay: [[unix seconds, payer index]] } },
+//   { updatedAt, readThrough, payers: [address], pay: [[unix seconds, payer index, USDC paid]],
 //     names: { address: username } }
-// The site pairs each payment with the Solana play that follows it (about two
-// seconds later, never more than nine in a week of checks).
+// The site pairs each payment with the Solana play that follows it, of the same
+// price (about two seconds later, never more than nine in a week of checks).
 //
 // Usernames come from speculate-names.json, copied by hand from Speculate's public
 // leaderboard (shortened addresses, `0x1520…a39c`): a script cannot read it.
@@ -27,9 +28,17 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 const RPC = process.env.ELYSIUM_RPC_URL || 'https://rpc.elysium.kinetiq.xyz';
 const USDC = '0xb47c4C8F73F009CC0C0d3f92B388d13E293F0B65';
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-// Speculate's wallet for each Beezie claw it offers, and the claw's price in USDC
-// (a payment of any other size is not a play).
-const CLAWS = [{ key: 'solana:20', operator: '0xF0E97AD8501d6CCC063693A1c4c98FD2Bb50a691', priceUsd: 30 }];
+// Speculate's wallet, and the claws it offers: price in USDC and most pulls in a
+// play (speculate.today/api/beezie/claws). A play of n pulls pays n times the price;
+// a payment of any other size (a refund, a transfer) is not a play.
+const OPERATOR = '0xF0E97AD8501d6CCC063693A1c4c98FD2Bb50a691';
+const CLAWS = [
+  { key: 'solana:20', priceUsd: 30, max: 4 }, // Wildcard
+  { key: 'solana:23', priceUsd: 50, max: 10 }, // Silver
+  { key: 'solana:21', priceUsd: 100, max: 5 }, // Titanium
+  { key: 'solana:22', priceUsd: 500, max: 3 }, // Grail+ Platinum
+];
+const PLAY_SIZES = new Set(CLAWS.flatMap((c) => Array.from({ length: c.max }, (_, i) => (i + 1) * c.priceUsd * 1e6)));
 
 const KEEP_S = 4 * 86_400;
 const BACKFILL_S = 3 * 86_400;
@@ -81,44 +90,37 @@ try {
   const state = readJson(STATE, { from: {} });
   const held = readJson(PAY, { pay: {} });
 
-  for (const claw of CLAWS) {
-    const list = (held.pay[claw.key] ||= []);
-    let from = state.from[claw.operator] ?? head - Math.round(BACKFILL_S / BLOCK_S);
-    for (let n = 0; n < CHUNKS_PER_RUN && from <= head; n += 1) {
-      const to = Math.min(from + CHUNK - 1, head);
-      const logs = await rpc('eth_getLogs', [
-        { address: USDC, topics: [TRANSFER, null, pad(claw.operator)], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
-      ]);
-      const plays = logs.filter((log) => parseInt(log.data, 16) === claw.priceUsd * 1e6);
-      // A few at a time: a backfill reads a block's time for each payment.
-      for (let i = 0; i < plays.length; i += 8) {
-        await Promise.all(
-          plays.slice(i, i + 8).map(async (log) => {
-            list.push([await timeOf(parseInt(log.blockNumber, 16)), `0x${log.topics[1].slice(-40)}`, log.transactionHash]);
-          })
-        );
-      }
-      from = to + 1;
-      state.from[claw.operator] = from;
+  const list = (held.pay[OPERATOR] ||= []);
+  let from = state.from[OPERATOR] ?? head - Math.round(BACKFILL_S / BLOCK_S);
+  for (let n = 0; n < CHUNKS_PER_RUN && from <= head; n += 1) {
+    const to = Math.min(from + CHUNK - 1, head);
+    const logs = await rpc('eth_getLogs', [
+      { address: USDC, topics: [TRANSFER, null, pad(OPERATOR)], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
+    ]);
+    const plays = logs.filter((log) => PLAY_SIZES.has(parseInt(log.data, 16)));
+    // A few at a time: a backfill reads a block's time for each payment.
+    for (let i = 0; i < plays.length; i += 8) {
+      await Promise.all(
+        plays.slice(i, i + 8).map(async (log) => {
+          list.push([await timeOf(parseInt(log.blockNumber, 16)), `0x${log.topics[1].slice(-40)}`, log.transactionHash, parseInt(log.data, 16) / 1e6]);
+        })
+      );
     }
-    // Oldest first, each payment once, only what a play can still be paired with.
-    const seen = new Set();
-    held.pay[claw.key] = list
-      .filter((p) => p[0] > headAt - KEEP_S && !seen.has(p[2]) && seen.add(p[2]))
-      .sort((a, b) => a[0] - b[0]);
+    from = to + 1;
+    state.from[OPERATOR] = from;
   }
+  // Oldest first, each payment once, only what a play can still be paired with.
+  const seen = new Set();
+  held.pay[OPERATOR] = list
+    .filter((p) => p[0] > headAt - KEEP_S && !seen.has(p[2]) && seen.add(p[2]))
+    .sort((a, b) => a[0] - b[0]);
 
   const payers = [];
-  const claws = {};
   const index = new Map();
-  for (const claw of CLAWS) {
-    claws[claw.key] = {
-      pay: (held.pay[claw.key] || []).map(([t, payer]) => {
-        if (!index.has(payer)) index.set(payer, payers.push(payer) - 1);
-        return [t, index.get(payer)];
-      }),
-    };
-  }
+  const pay = held.pay[OPERATOR].map(([t, payer, , amount]) => {
+    if (!index.has(payer)) index.set(payer, payers.push(payer) - 1);
+    return [t, index.get(payer), amount];
+  });
   const known = readJson(new URL('./speculate-names.json', import.meta.url), {});
   const names = {};
   for (const payer of payers) {
@@ -126,12 +128,12 @@ try {
     if (known[shown]) names[payer] = known[shown];
   }
   // Reading is complete only up to the newest block of the last chunk handled.
-  const caughtUp = CLAWS.every((c) => (state.from[c.operator] ?? 0) > head);
-  const readThrough = caughtUp ? headAt : await timeOf(Math.min(...CLAWS.map((c) => state.from[c.operator])));
+  const caughtUp = state.from[OPERATOR] > head;
+  const readThrough = caughtUp ? headAt : await timeOf(state.from[OPERATOR]);
   writeWhole(PAY, JSON.stringify(held));
   writeWhole(STATE, JSON.stringify(state));
-  writeWhole(OUT, JSON.stringify({ updatedAt: Date.now(), readThrough, payers, claws, names }));
-  console.log(`speculate: ${CLAWS.map((c) => `${c.key} ${claws[c.key].pay.length} payments`).join(', ')}, ${payers.length} players, ${names ? Object.keys(names).length : 0} named, ${caughtUp ? 'caught up' : 'catching up'}`);
+  writeWhole(OUT, JSON.stringify({ updatedAt: Date.now(), readThrough, payers, pay, names }));
+  console.log(`speculate: ${pay.length} payments, ${payers.length} players, ${Object.keys(names).length} named, ${caughtUp ? 'caught up' : 'catching up'}`);
 } catch (error) {
   console.log(`speculate: skipped (${error.message})`);
 }
