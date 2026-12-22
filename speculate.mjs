@@ -84,15 +84,21 @@ async function timeOf(block) {
   return blockTimes.get(block);
 }
 
+// `--from-saved`: no reading, only the file from what was saved last run. The
+// workflow's first publish of each run needs it: a fresh checkout has no
+// data/speculate.json, and publishing without one would take it off the branch.
+const savedOnly = process.argv.includes('--from-saved');
+
 try {
-  const head = parseInt(await rpc('eth_blockNumber', []), 16);
-  const headAt = await timeOf(head);
+  const head = savedOnly ? 0 : parseInt(await rpc('eth_blockNumber', []), 16);
+  const headAt = savedOnly ? Math.floor(Date.now() / 1000) : await timeOf(head);
   const state = readJson(STATE, { from: {} });
   const held = readJson(PAY, { pay: {} });
 
   const list = (held.pay[OPERATOR] ||= []);
+  if (savedOnly && !list.length) process.exit(0);
   let from = state.from[OPERATOR] ?? head - Math.round(BACKFILL_S / BLOCK_S);
-  for (let n = 0; n < CHUNKS_PER_RUN && from <= head; n += 1) {
+  for (let n = 0; !savedOnly && n < CHUNKS_PER_RUN && from <= head; n += 1) {
     const to = Math.min(from + CHUNK - 1, head);
     const logs = await rpc('eth_getLogs', [
       { address: USDC, topics: [TRANSFER, null, pad(OPERATOR)], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
@@ -128,10 +134,13 @@ try {
     if (known[shown]) names[payer] = known[shown];
   }
   // Reading is complete only up to the newest block of the last chunk handled.
-  const caughtUp = state.from[OPERATOR] > head;
+  const caughtUp = savedOnly || state.from[OPERATOR] > head;
+  // From saved state, reading is complete only as far as the last run got.
   const readThrough = caughtUp ? headAt : await timeOf(state.from[OPERATOR]);
-  writeWhole(PAY, JSON.stringify(held));
-  writeWhole(STATE, JSON.stringify(state));
+  if (!savedOnly) {
+    writeWhole(PAY, JSON.stringify(held));
+    writeWhole(STATE, JSON.stringify(state));
+  }
   writeWhole(OUT, JSON.stringify({ updatedAt: Date.now(), readThrough, payers, pay, names }));
   console.log(`speculate: ${pay.length} payments, ${payers.length} players, ${Object.keys(names).length} named, ${caughtUp ? 'caught up' : 'catching up'}`);
 } catch (error) {
