@@ -135,3 +135,18 @@ export async function currentNames(claws, recent, via, history = async () => [],
   }
   return { current: namesById(state.names), renames: renames || [] };
 }
+
+/**
+ * The current names with Base's players added. `base` is base-names.json: each Base
+ * wallet's username, looked up once (Base is closed), and the Solana wallet on the
+ * same Beezie account where there is one, whose name now is used so that a rename
+ * keeps the two together. Wallets are the short ids of the stored days.
+ */
+export function withBase(current, base) {
+  const out = { ...current };
+  for (const [id, entry] of Object.entries(base || {})) {
+    const [name, solana] = Array.isArray(entry) ? entry : [entry];
+    if (!out[id]) out[id] = (solana && current[solana]) || name;
+  }
+  return out;
+}

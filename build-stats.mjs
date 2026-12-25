@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { addPulls, catchUp, dayKey, mergeDay, newPulls, readMarks, summariseDays } from './api/_stats.js';
 import { recountSettled } from './recount.mjs';
 import { readState } from './api/_store.js';
-import { currentNames } from './api/_names.js';
+import { currentNames, withBase } from './api/_names.js';
 import { applyPaid, paidPlays, paidSince, playerDiscounts } from './api/_paid.js';
 
 // This runs on every workflow run (every five minutes): it counts the pulls it hasn't
@@ -178,7 +178,10 @@ const storedDays = async () => {
   }
   return out;
 };
-const { current: names, renames } = await currentNames(solana, recentPulls, solana.find((claw) => !claw.retired && !claw.paused), storedDays);
+const { current, renames } = await currentNames(solana, recentPulls, solana.find((claw) => !claw.retired && !claw.paused), storedDays);
+// Base's players too, joined to their Solana wallets by Beezie account.
+const BASE_NAMES = new URL('./base-names.json', import.meta.url);
+const names = withBase(current, existsSync(BASE_NAMES) ? JSON.parse(readFileSync(BASE_NAMES, 'utf8')) : {});
 // Every username change seen, newest first.
 write('username-changes.json', { updatedAt: now, changes: [...renames].reverse() });
 
