@@ -168,7 +168,9 @@ for (const { account, since } of accounts()) {
   }
 }
 // Oldest first across the accounts; a long gap is worked through over several runs.
-const todo = sigs.sort((a, b) => a.blockTime - b.blockTime).slice(0, MAX_TX_READS);
+// The node lists newest first: turned round, payments in one second stay in order too,
+// so the last one handled is the newest and none is read twice.
+const todo = sigs.reverse().sort((a, b) => a.blockTime - b.blockTime).slice(0, MAX_TX_READS);
 // Every payment up to here has been read (bar the node's own lag): a play later than
 // this may belong to a payment not read yet, so it waits for the next run.
 const readThrough = sigs.length > todo.length ? todo[todo.length - 1].blockTime : started / 1000 - READ_LAG_S;
