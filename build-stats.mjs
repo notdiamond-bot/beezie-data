@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { addPulls, catchUp, dayKey, mergeDay, newPulls, readMarks, summariseDays } from './api/_stats.js';
 import { recountSettled } from './recount.mjs';
 import { readState } from './api/_store.js';
+import { currentNames } from './api/_names.js';
 import { applyPaid, paidPlays, paidSince, playerDiscounts } from './api/_paid.js';
 
 // This runs on every workflow run (every five minutes): it counts the pulls it hasn't
@@ -111,37 +112,10 @@ async function loadDays(fromAt, toAt) {
 
 const write = (name, body) => writeFileSync(new URL(`./data/${name}`, import.meta.url), JSON.stringify(body));
 
-// The calendar periods: the last N UTC days, today so far included.
-for (const days of [1, 7, 30, 91, 182, 365]) {
-  const fromAt = today - (days - 1) * DAY;
-  const found = await loadDays(fromAt, today);
-  // Real prices where they were read (promos, discounts): see paid.mjs.
-  const periodDays = found.map((d) => d.day);
-  const priced = paidPlays(periodDays);
-  const summary = summariseDays(found, retired, paused, playerDiscounts(priced));
-  applyPaid(summary, priced);
-  summary.actualPricesFrom = paidSince(periodDays);
-  const { allPlayers, ...lean } = summary;
-  // The full player list is its own file: the page loads it only when someone searches
-  // or asks for more, so the summary a viewer always downloads stays small.
-  write(`players-${days}.json`, { updatedAt: now, allPlayers });
-  write(`summary-${days}.json`, {
-    days,
-    from: dayOf(fromAt),
-    to: dayOf(today),
-    updatedAt: now,
-    caughtUpAt: marks?.caughtUpAt || now,
-    backfillPending: 0,
-    first: found[0]?.day || null,
-    rolling: false,
-    snapshot: true,
-    summary: lean,
-  });
-}
-
 // The last 24 hours as they ran, read straight from each claw's feed.
 const since = now - DAY;
 const daysMap = {};
+const recentPulls = [];
 // The same 24 hours by the clock hour, for the 24H chart: the first and last are part
 // hours. Each hour's pulls go through addPulls, so the money is worked out one way only.
 const HOUR = 3_600_000;
@@ -188,13 +162,58 @@ await Promise.all(
       }
       if (!pulls) return;
       const recent = pulls.filter((pull) => pull.at >= since);
+      for (const pull of recent) recentPulls.push(pull);
       addPulls(daysMap, claw, recent);
       addHours(claw, recent);
     })
 );
+
+// Usernames as they are now, by wallet (see api/_names.js).
+const solana = registry.filter((claw) => claw.blockchain === 'solana');
+const storedDays = async () => {
+  const out = [];
+  for (let at = Date.parse('2026-07-01T00:00:00Z'); at <= now; at += DAY) {
+    const stored = await readState(dayKey(dayOf(at)), null);
+    if (stored) out.push({ day: dayOf(at), names: stored.names });
+  }
+  return out;
+};
+const { current: names, renames } = await currentNames(solana, recentPulls, solana.find((claw) => !claw.retired && !claw.paused), storedDays);
+// Every username change seen, newest first.
+write('username-changes.json', { updatedAt: now, changes: [...renames].reverse() });
+
+// The calendar periods: the last N UTC days, today so far included.
+for (const days of [1, 7, 30, 91, 182, 365]) {
+  const fromAt = today - (days - 1) * DAY;
+  const found = await loadDays(fromAt, today);
+  // Real prices where they were read (promos, discounts): see paid.mjs.
+  const periodDays = found.map((d) => d.day);
+  const priced = paidPlays(periodDays);
+  const summary = summariseDays(found, retired, paused, playerDiscounts(priced), names);
+  applyPaid(summary, priced);
+  summary.actualPricesFrom = paidSince(periodDays);
+  const { allPlayers, ...lean } = summary;
+  // The full player list is its own file: the page loads it only when someone searches
+  // or asks for more, so the summary a viewer always downloads stays small.
+  write(`players-${days}.json`, { updatedAt: now, allPlayers });
+  write(`summary-${days}.json`, {
+    days,
+    from: dayOf(fromAt),
+    to: dayOf(today),
+    updatedAt: now,
+    caughtUpAt: marks?.caughtUpAt || now,
+    backfillPending: 0,
+    first: found[0]?.day || null,
+    rolling: false,
+    snapshot: true,
+    summary: lean,
+  });
+}
+
+// The last 24 hours' summary, from the pulls read above.
 const rolling = Object.keys(daysMap).sort().map((day) => ({ day, ...daysMap[day] }));
 const rollingPriced = paidPlays([dayOf(since), dayOf(now)], since);
-const rollingSummary = summariseDays(rolling, retired, paused, playerDiscounts(rollingPriced));
+const rollingSummary = summariseDays(rolling, retired, paused, playerDiscounts(rollingPriced), names);
 rollingSummary.hourly = hourly.map((h) => ({ ...h, paid: Math.round(h.paid * 100) / 100 }));
 applyPaid(rollingSummary, rollingPriced);
 rollingSummary.actualPricesFrom = paidSince([dayOf(since), dayOf(now)]);

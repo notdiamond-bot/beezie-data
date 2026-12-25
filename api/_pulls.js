@@ -165,14 +165,15 @@ export function normalisePull(raw, blockchain) {
 
 /**
  * The most recent pulls on one claw, newest first, or null if the feed could
- * not be read. `claw` needs { id, name, blockchain }.
+ * not be read. `claw` needs { id, name, blockchain }. `via`: another claw whose
+ * page to ask through, for a retired claw that no longer has one.
  */
-export async function fetchClawPulls(claw, pageSize = 100) {
+export async function fetchClawPulls(claw, pageSize = 100, { via = null } = {}) {
   const { id: clawId, name, blockchain } = claw || {};
   if (!FEED_CHAINS.includes(blockchain) || !CHAINS[blockchain] || clawId == null) return null;
 
   await loadActions();
-  const pageUrl = getClawUrl(clawId, name, blockchain);
+  const pageUrl = getClawUrl(via?.id ?? clawId, via?.name ?? name, blockchain);
 
   let id = actions.get(blockchain) || (await search(blockchain, pageUrl));
   if (!id) return null;

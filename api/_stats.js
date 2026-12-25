@@ -571,9 +571,10 @@ export const readAttempt = () => readState(ATTEMPT_KEY, null);
  * pulls. Done here so the page gets a few kilobytes instead of every day's
  * per-wallet records. `discounts` (see playerDiscounts) is what promos and free
  * plays took off each wallet's list-price spend, so players are ranked and shown by
- * what they really paid.
+ * what they really paid. `current` (see _names.js) is each wallet's username now,
+ * used over the one stored with the day.
  */
-export function summariseDays(stats, retired = [], paused = [], discounts = {}) {
+export function summariseDays(stats, retired = [], paused = [], discounts = {}, current = {}) {
   const retiredKeys = new Set(retired);
   const pausedKeys = new Set(paused);
   const totals = { revenue: 0, swapPaid: 0, keptFmv: 0, slabs: 0, plays: 0, kept: 0, fmv: 0 };
@@ -585,6 +586,12 @@ export function summariseDays(stats, retired = [], paused = [], discounts = {}) 
   const best = [];
 
   for (const day of stats) {
+    // A stored pull carries only the player's name; where one wallet alone had it
+    // that day, it takes that wallet's current name.
+    const idsOf = {};
+    for (const [id, name] of Object.entries(day.names || {})) (idsOf[name] ||= []).push(id);
+    const nowName = (name) => (idsOf[name]?.length === 1 && current[idsOf[name][0]]) || name;
+    const renamed = (big) => (big?.player ? { ...big, player: nowName(big.player) } : big);
     const row = { day: day.day, partial: (day.partial || []).length > 0, byChain: {}, revenue: 0, paid: 0, pulls: 0, pullsByChain: {} };
     for (const [key, c] of Object.entries(day.claws || {})) {
       const paid = c.swapPaid + c.keptFmv;
@@ -603,9 +610,9 @@ export function summariseDays(stats, retired = [], paused = [], discounts = {}) 
       t.plays += c.plays;
       t.kept += c.kept;
       for (const tier of Object.keys(t.hits)) t.hits[tier] += c.hits?.[tier] || 0;
-      if (c.best && (!t.best || c.best.fmv > t.best.fmv)) t.best = c.best;
+      if (c.best && (!t.best || c.best.fmv > t.best.fmv)) t.best = renamed(c.best);
       // Each claw-day keeps its top pulls; older days stored only the best.
-      for (const big of c.top || (c.best ? [c.best] : [])) best.push({ ...big, claw: c.name, chain: c.chain });
+      for (const big of c.top || (c.best ? [c.best] : [])) best.push({ ...renamed(big), claw: c.name, chain: c.chain });
     }
     for (const [id, p] of Object.entries(day.players || {})) {
       const t = (players[id] ||= { id, s: 0, r: 0, p: 0 });
@@ -622,7 +629,7 @@ export function summariseDays(stats, retired = [], paused = [], discounts = {}) 
   // username to go on, they are one player.
   const byPerson = {};
   for (const p of Object.values(players)) {
-    const name = names[p.id] || null;
+    const name = current[p.id] || names[p.id] || null;
     const t = (byPerson[name || p.id] ||= { id: name || p.id, name, s: 0, r: 0, p: 0 });
     t.s += p.s;
     t.r += p.r - (discounts[p.id] || 0);
