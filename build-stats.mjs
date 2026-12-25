@@ -11,7 +11,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { fetchAllClaws, CHAIN_KEYS } from './src/chains.js';
 import { BEEZIE_HEADERS } from './api/_headers.js';
 import { FEED_CHAINS, recentClawPulls } from './api/_pulls.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { addPulls, catchUp, dayKey, mergeDay, newPulls, readMarks, summariseDays } from './api/_stats.js';
 import { recountSettled } from './recount.mjs';
 import { readState } from './api/_store.js';
@@ -183,8 +183,11 @@ const { current: names, renames } = await currentNames(solana, recentPulls, sola
 write('username-changes.json', { updatedAt: now, changes: [...renames].reverse() });
 
 // The calendar periods: the last N UTC days, today so far included.
+// 365 is ALL: a year, or back to Base's first day once that is further.
+const FIRST_DAY = readdirSync(new URL('./base-days/', import.meta.url)).filter((f) => f.endsWith('.json')).sort()[0]?.slice(0, 10);
+const firstAt = Math.min(today - 364 * DAY, Date.parse(FIRST_DAY) || Infinity);
 for (const days of [1, 7, 30, 91, 182, 365]) {
-  const fromAt = today - (days - 1) * DAY;
+  const fromAt = days === 365 ? firstAt : today - (days - 1) * DAY;
   const found = await loadDays(fromAt, today);
   // Real prices where they were read (promos, discounts): see paid.mjs.
   const periodDays = found.map((d) => d.day);
@@ -204,6 +207,7 @@ for (const days of [1, 7, 30, 91, 182, 365]) {
     caughtUpAt: marks?.caughtUpAt || now,
     backfillPending: 0,
     first: found[0]?.day || null,
+    since: FIRST_DAY || null,
     rolling: false,
     snapshot: true,
     summary: lean,
@@ -227,6 +231,7 @@ write('summary-24h.json', {
   caughtUpAt: now,
   backfillPending: 0,
   first: rolling[0]?.day || null,
+  since: FIRST_DAY || null,
   rolling: true,
   snapshot: true,
   summary: rollingLean,
