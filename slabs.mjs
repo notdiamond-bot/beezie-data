@@ -17,7 +17,8 @@
 //   slabs-<id>.json  { key, at, slabs: [[tokenId, name, value|null], …] }
 //   slab-values.json { tokenId: [value, pulled at] }   (this script's own)
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { fetchAllClaws, tierOf } from './src/chains.js';
@@ -76,6 +77,29 @@ async function listSlabs(wallet) {
   return body.result.map((a) => [a.pubkey, nameOf(a.account.data[0])]);
 }
 
+async function restore(dir) {
+  const tmp = mkdtempSync(`${tmpdir()}/slabs-restore-`);
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const url = process.env.SLABS_FROM || `https://github.com/${REPO}.git`;
+        execFileSync('git', ['clone', '-q', '--depth', '1', '--branch', 'paid', url, `${tmp}/${attempt}`], { timeout: 20_000, stdio: 'pipe' });
+        const from = `${tmp}/${attempt}/data`;
+        const files = readdirSync(from).filter((name) => /^slab(s|s-\d+|-values)\.json$/.test(name));
+        for (const name of files) JSON.parse(readFileSync(`${from}/${name}`, 'utf8'));
+        // slabs.json last: it is what says the set is here.
+        for (const name of files.sort((a, b) => (a === 'slabs.json') - (b === 'slabs.json'))) copyFileSync(`${from}/${name}`, `${dir}/${name}`);
+        return;
+      } catch (error) {
+        if (attempt === 3) throw new Error(`the last lists could not be read back: ${String(error.stderr || error.message).trim()}`);
+        await new Promise((r) => setTimeout(r, 2000 * attempt));
+      }
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main(dir, windowFile) {
   mkdirSync(dir, { recursive: true });
   const read = (name) => (existsSync(`${dir}/${name}`) ? JSON.parse(readFileSync(`${dir}/${name}`, 'utf8')) : null);
@@ -89,15 +113,9 @@ async function main(dir, windowFile) {
   const { claws: all } = await fetchAllClaws({ chainKeys: ['solana'], headers: BEEZIE_HEADERS });
   const claws = all.filter((c) => c.status === 'active' && c.contractAddress);
 
-  if (!existsSync(`${dir}/slabs.json`)) {
-    const sha = execFileSync('git', ['ls-remote', `https://github.com/${REPO}.git`, 'refs/heads/paid'], { timeout: 20_000 }).toString().slice(0, 40);
-    for (const name of ['slab-values.json', ...claws.map((c) => `slabs-${c.id}.json`), 'slabs.json']) {
-      const res = await fetch(`https://raw.githubusercontent.com/${REPO}/${sha}/data/${name}`, { signal: AbortSignal.timeout(15_000) });
-      if (res.ok) writeFileSync(`${dir}/${name}`, await res.text());
-      // Missing is a first run. Anything else: try again next time, not from nothing.
-      else if (res.status !== 404) throw new Error(`${name}: GitHub answered ${res.status}`);
-    }
-  }
+  // A new runner: everything the last one published, or nothing. Half a set (one
+  // file refused, 25 Dec) would be published in place of the whole one.
+  if (!existsSync(`${dir}/slabs.json`)) await restore(dir);
 
   const values = read('slab-values.json') || {};
   // Values for slabs last pulled from claws whose feeds are gone (written once, by

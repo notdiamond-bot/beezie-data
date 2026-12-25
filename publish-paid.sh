@@ -13,7 +13,7 @@ if [ ! -f "$WIN" ] || [ $(( $(date +%s) - $(stat -c %Y "$WIN") )) -ge "${WINDOW_
   [ -f "$WIN" ] && { timeout 60 node slabs.mjs /tmp/slabs "$WIN" || true; }
 fi
 [ -f "$WIN" ] && cp "$WIN" /tmp/paid/data/log-window.json
-ls /tmp/slabs/*.json >/dev/null 2>&1 && cp /tmp/slabs/*.json /tmp/paid/data/
+[ -f /tmp/slabs/slabs.json ] && cp /tmp/slabs/*.json /tmp/paid/data/
 # The newest sales, for the home page.
 [ -f data/market-recent.json ] && cp data/market-recent.json /tmp/paid/data/
 [ -f data/speculate.json ] || node speculate.mjs --from-saved || true
