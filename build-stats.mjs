@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { addPulls, catchUp, dayKey, mergeDay, newPulls, readMarks, summariseDays } from './api/_stats.js';
 import { recountSettled } from './recount.mjs';
 import { readState } from './api/_store.js';
-import { applyPaid, paidPlays, paidSince } from './api/_paid.js';
+import { applyPaid, paidPlays, paidSince, playerDiscounts } from './api/_paid.js';
 
 // This runs on every workflow run (every five minutes): it counts the pulls it hasn't
 // counted yet and rewrites every summary. The summaries are published as a single
@@ -115,10 +115,11 @@ const write = (name, body) => writeFileSync(new URL(`./data/${name}`, import.met
 for (const days of [1, 7, 30, 91, 182, 365]) {
   const fromAt = today - (days - 1) * DAY;
   const found = await loadDays(fromAt, today);
-  const summary = summariseDays(found, retired, paused);
   // Real prices where they were read (promos, discounts): see paid.mjs.
   const periodDays = found.map((d) => d.day);
-  applyPaid(summary, paidPlays(periodDays));
+  const priced = paidPlays(periodDays);
+  const summary = summariseDays(found, retired, paused, playerDiscounts(priced));
+  applyPaid(summary, priced);
   summary.actualPricesFrom = paidSince(periodDays);
   const { allPlayers, ...lean } = summary;
   // The full player list is its own file: the page loads it only when someone searches
@@ -192,9 +193,10 @@ await Promise.all(
     })
 );
 const rolling = Object.keys(daysMap).sort().map((day) => ({ day, ...daysMap[day] }));
-const rollingSummary = summariseDays(rolling, retired, paused);
+const rollingPriced = paidPlays([dayOf(since), dayOf(now)], since);
+const rollingSummary = summariseDays(rolling, retired, paused, playerDiscounts(rollingPriced));
 rollingSummary.hourly = hourly.map((h) => ({ ...h, paid: Math.round(h.paid * 100) / 100 }));
-applyPaid(rollingSummary, paidPlays([dayOf(since), dayOf(now)], since));
+applyPaid(rollingSummary, rollingPriced);
 rollingSummary.actualPricesFrom = paidSince([dayOf(since), dayOf(now)]);
 const { allPlayers: rollingPlayers, ...rollingLean } = rollingSummary;
 write('players-24h.json', { updatedAt: now, allPlayers: rollingPlayers });

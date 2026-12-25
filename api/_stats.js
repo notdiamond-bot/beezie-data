@@ -114,7 +114,7 @@ const TOP_PER_DAY = 10;
 const DAY_MS = 86_400_000;
 
 // A short wallet id is plenty to count players apart, and keeps day keys small.
-const walletId = (wallet) => String(wallet || '?').slice(0, 10);
+export const walletId = (wallet) => String(wallet || '?').slice(0, 10);
 
 export const dayOf = (at) => new Date(at).toISOString().slice(0, 10);
 export const dayKey = (day) => `${DAY_PREFIX}${day}`;
@@ -569,9 +569,11 @@ export const readAttempt = () => readState(ATTEMPT_KEY, null);
  * The Data tab's figures over a run of stored days: totals, daily revenue by
  * chain, per-claw totals, top players by spend and by pulls, and the biggest
  * pulls. Done here so the page gets a few kilobytes instead of every day's
- * per-wallet records.
+ * per-wallet records. `discounts` (see playerDiscounts) is what promos and free
+ * plays took off each wallet's list-price spend, so players are ranked and shown by
+ * what they really paid.
  */
-export function summariseDays(stats, retired = [], paused = []) {
+export function summariseDays(stats, retired = [], paused = [], discounts = {}) {
   const retiredKeys = new Set(retired);
   const pausedKeys = new Set(paused);
   const totals = { revenue: 0, swapPaid: 0, keptFmv: 0, slabs: 0, plays: 0, kept: 0, fmv: 0 };
@@ -623,7 +625,7 @@ export function summariseDays(stats, retired = [], paused = []) {
     const name = names[p.id] || null;
     const t = (byPerson[name || p.id] ||= { id: name || p.id, name, s: 0, r: 0, p: 0 });
     t.s += p.s;
-    t.r += p.r;
+    t.r += p.r - (discounts[p.id] || 0);
     t.p += p.p;
   }
   const playerList = Object.values(byPerson);

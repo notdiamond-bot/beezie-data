@@ -4,11 +4,12 @@
 // per UTC day, each play whose real price differed (and each paid with Beezie
 // credits, which is full price: nothing to take off). Here those differences are
 // taken off revenue: the period's total, each day's (and its chain's share), each
-// claw's, and the take and margin that follow from them. Players' own spend is
-// left as counted; a player's discount is shown on the Claw Log.
+// claw's, and the take and margin that follow from them. Players' own spend has
+// them taken off too (playerDiscounts, handed to summariseDays).
 
 import { existsSync, readFileSync } from 'node:fs';
 import { SPECULATE_WALLET, ARENA_WALLET } from '../src/speculate.js';
+import { walletId } from './_stats.js';
 
 const DIR = new URL('../kv/paid/', import.meta.url);
 
@@ -44,6 +45,16 @@ export function paidPlays(days, since = 0) {
 
 /** The first of `days` with actual prices read, or null. */
 export const paidSince = (days) => days.find((day) => readPaidDay(day)) || null;
+
+/** What promos and free plays took off each player's spend: { walletId: dollars }. */
+export function playerDiscounts(plays) {
+  const out = {};
+  for (const p of plays) {
+    const id = walletId(p.wallet);
+    out[id] = (out[id] || 0) + p.list - p.paid;
+  }
+  return out;
+}
 
 /** Apply the differences to a summary (as summariseDays returns it), in place. */
 export function applyPaid(summary, plays) {
