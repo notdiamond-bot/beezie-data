@@ -10,11 +10,12 @@
 // Matched on the whole address only. A wallet with no name now, or one the feed
 // doesn't list, keeps the name it was counted under.
 //
-// Every change of name is logged: { wallet, from, to, at }. `at` is when it was
-// first seen here, not when the player did it: up to a day later for someone who
-// isn't playing. Changes from before the log began were worked out once from the
-// names stored with each day; `after` is the last day they were seen under the old
-// name, so the change came between the two.
+// Every change of name is logged: { wallet, from, to, at, after }. Beezie doesn't say
+// when a name was changed, so these are the two moments it came between: `at`, when
+// the new name was first seen, and `after`, when the old one last was. A few minutes
+// apart for someone playing, up to a day for someone who isn't. Changes from before
+// the log began (Dec 25) were worked out from every saved version of the day files,
+// which go back to Oct 25 (rebuild-renames.py).
 
 import { fetchClawPulls } from './_pulls.js';
 import { readState, writeState } from './_store.js';
@@ -23,6 +24,8 @@ import { SPECULATE_WALLET, ARENA_WALLET } from '../src/speculate.js';
 
 export const NAMES_KEY = 'beezie:player:names';
 export const RENAMES_KEY = 'beezie:player:renames';
+// When the last run read the feed, so a change since then is known to be since then.
+const READ_KEY = 'beezie:player:names:read';
 const FULL_EVERY_MS = 24 * 3_600_000;
 const RETRY_MS = 3_600_000;
 // Deep enough for a claw's whole history; the feed stops at the end by itself.
@@ -35,16 +38,20 @@ const RECOUNTED = ['2026-11-12', '2026-11-28'];
 
 /**
  * Take the names off `pulls` into `names` ({ wallet: name }); the newest pull's name
- * wins. Returns whether any changed; a wallet that had another name goes in `log`.
+ * wins. Returns whether any changed; a wallet that had another name goes in `log`,
+ * with `lastSeen(wallet)`, when its old name was last read, as `after`.
  */
-export function noteNames(names, pulls, log = [], now = Date.now()) {
+export function noteNames(names, pulls, log = [], now = Date.now(), lastSeen = () => undefined) {
   const seen = new Set();
   let changed = false;
   for (const pull of [...pulls].sort((a, b) => b.at - a.at)) {
     if (!pull.wallet || !pull.player || seen.has(pull.wallet)) continue;
     seen.add(pull.wallet);
     if (names[pull.wallet] === pull.player) continue;
-    if (names[pull.wallet] && !PLATFORMS.has(pull.wallet)) log.push({ wallet: pull.wallet, from: names[pull.wallet], to: pull.player, at: now });
+    if (names[pull.wallet] && !PLATFORMS.has(pull.wallet)) {
+      const after = lastSeen(pull.wallet);
+      log.push({ wallet: pull.wallet, from: names[pull.wallet], to: pull.player, at: now, ...(after ? { after } : {}) });
+    }
     names[pull.wallet] = pull.player;
     changed = true;
   }
@@ -100,7 +107,13 @@ export async function currentNames(claws, recent, via, history = async () => [],
   const state = (await readState(NAMES_KEY, null)) || { fullAt: 0, triedAt: 0, names: {} };
   const found = [];
   let renames = await readState(RENAMES_KEY, null);
-  let changed = false;
+  // A wallet with a pull older than the last run was read by it, under its old name;
+  // any other was last read with the whole history.
+  const lastRead = await readState(READ_KEY, 0);
+  const wholeAt = state.fullAt;
+  const readThen = new Set(recent.filter((pull) => pull.at < lastRead - 60_000).map((pull) => pull.wallet));
+  let changed = noteNames(state.names, recent, found, now, (wallet) => (readThen.has(wallet) ? lastRead : wholeAt));
+  await writeState(READ_KEY, now);
   if (via && now - state.fullAt > FULL_EVERY_MS && now - state.triedAt > RETRY_MS) {
     state.triedAt = now;
     changed = true;
@@ -108,11 +121,9 @@ export async function currentNames(claws, recent, via, history = async () => [],
     const histories = await Promise.all(claws.map(whole));
     const all = histories.every(Boolean);
     const pulls = histories.flatMap((history) => history || []);
-    noteNames(state.names, pulls, found, now);
+    noteNames(state.names, pulls, found, now, () => wholeAt);
     if (all) state.fullAt = now;
   }
-  // Last, so what was read most recently has the final word.
-  if (noteNames(state.names, recent, found, now)) changed = true;
   if (changed) await writeState(NAMES_KEY, state);
   // Started only once every wallet's name is known, so no change is missed.
   if (!renames && state.fullAt) {
