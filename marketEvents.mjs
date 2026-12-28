@@ -65,6 +65,9 @@ const INSTRUCTIONS = {
   cancel_bid_by_authority: 'BidCancelled',
   close_expired_bid: 'BidCancelled',
   accept_bid: 'BidAccepted',
+  // The program's own settings (set up July 22, changed since): nothing for the log.
+  initialize: null,
+  update_config: null,
 };
 const INSTRUCTION_BY_TAG = new Map(Object.entries(INSTRUCTIONS).map(([name, event]) => [tagOf('global', name), { name, event }]));
 
@@ -129,6 +132,7 @@ export function readEvents(tx) {
       const eventTag = data.subarray(8, 16).toString('hex');
       const body = data.subarray(16);
       const spec = EVENT_BY_TAG.get(eventTag);
+      if (!spec && current?.event === null) continue;
       if (!spec || body.length < spec.size) {
         unknown.push(`event ${spec?.name || eventTag}`);
         continue;

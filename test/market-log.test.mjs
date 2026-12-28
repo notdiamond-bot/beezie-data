@@ -33,6 +33,8 @@ const expected = {
 };
 for (const [name, kinds] of Object.entries(expected)) check(`${name} is ${kinds}`, kindsOf(name) === kinds);
 check('every fixture is understood', Object.values(real).every((tx) => readEvents(tx).unknown.length === 0));
+const settings = JSON.parse(readFileSync(new URL('./fixtures/market-settings-tx.json', import.meta.url)));
+check('the program\'s settings are known, and nothing for the log', Object.keys(settings).length === 2 && Object.values(settings).every((tx) => same(readEvents(tx), { events: [], unknown: [] })));
 const bought = readEvents(real.BuyListing).events[0];
 check('a sale has price, seller and buyer', bought.price === 138 && bought.actor.startsWith('2P2zoRNM') && bought.other.startsWith('FUGJdM1P'));
 check('a listing has its price', readEvents(real.CreateListing).events[0].price === 75);
