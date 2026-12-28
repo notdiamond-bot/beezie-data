@@ -13,13 +13,25 @@
 // even when the node can't be reached, from what is already kept.
 //
 // A first run reads the program's whole history, MARKET_MAX_TX at a time.
+//
+// The same reads feed the marketplace log and the open listings (marketLog.mjs).
+// Two things cost calls of their own, so only the workflow's own step asks for them:
+//   MARKET_BACKFILL=250         older transactions to read this run, for the log
+//   MARKET_RECONCILE_S=900      check the open listings against the chain this often
+// MARKET_LOG_FROM is the date the log starts at: by default before the program's first
+// transaction (July 22, 2026). Nothing older is read for it.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { openLog } from './marketLog.mjs';
 import { MARKET_PROGRAM, readCardName, readSales } from './marketTx.mjs';
 
 const RPC = process.env.HELIUS_RPC_URL;
 const MAX_TX = Number(process.env.MARKET_MAX_TX) || 600;
 const REQUESTS_PER_SECOND = Number(process.env.MARKET_RPS) || 8; // under the plan's 10
+const BACKFILL = Number(process.env.MARKET_BACKFILL) || 0;
+const BACKFILL_MS = Number(process.env.MARKET_BACKFILL_MS) || 60_000;
+const RECONCILE_MS = (Number(process.env.MARKET_RECONCILE_S) || 0) * 1000;
+const LOG_FROM = Date.parse(process.env.MARKET_LOG_FROM || '2026-07-01T00:00:00Z');
 const SAVE_EVERY = 200;
 const RECENT = 150;
 
@@ -73,6 +85,24 @@ const state = readJson(STATE, { lastSig: null, readThrough: 0 });
 const cards = readJson(CARDS, {});
 const seen = new Set([...months.values()].flatMap((m) => m.sales.map((s) => `${s[6]}:${s[7]}`)));
 
+// The log never stands in the way of the sales: without it they are read as before,
+// and what it missed is a gap it fills later.
+let log = null;
+const withLog = (what, run) => {
+  try {
+    return log && run(log);
+  } catch (error) {
+    console.log(`market log: ${what} failed: ${error.message}`);
+    log = null;
+  }
+};
+try {
+  log = openLog({ root: new URL('./', import.meta.url), rpc, from: LOG_FROM });
+} catch (error) {
+  console.log(`market log: not opened: ${error.message}`);
+}
+withLog('starting', (l) => l.begin(state.lastSig, state.readThrough));
+
 function keep(signature, sale) {
   const id = `${signature}:${sale.ix}`;
   if (seen.has(id)) return false;
@@ -91,6 +121,7 @@ function save() {
     writeWhole(new URL(`${month}.json`, MONTHS), { sales: held.sales });
     delete held.changed;
   }
+  withLog('saving', (l) => l.save(state.lastSig, state.readThrough));
   writeWhole(STATE, state);
 }
 
@@ -117,6 +148,7 @@ async function readNew() {
       // Not served yet: stop here, so it is read next time rather than missed.
       if (!tx) break;
       for (const sale of readSales(tx)) if (keep(entry.signature, sale)) added += 1;
+      withLog('reading', (l) => l.take(entry.signature, tx));
     }
     state.lastSig = entry.signature;
     state.readThrough = entry.blockTime * 1000;
@@ -141,6 +173,22 @@ async function nameCards() {
     mints.forEach((mint, n) => (cards[mint] = readCardName(value[n]?.data?.[0])));
   }
   if (wanted.length) writeWhole(CARDS, cards);
+}
+
+// The log's own reads, after the sales are in: a failure here costs them nothing.
+async function extendLog() {
+  if (!log) return;
+  const step = (run) => run().catch((error) => console.log(`market log: stopped early: ${error.message}`));
+  // Before the check, so that it covers what this adds.
+  if (BACKFILL) await step(async () => log?.backfill(BACKFILL, BACKFILL_MS));
+  if (RECONCILE_MS && !state.behind && Date.now() - (log.state.check?.at || 0) >= RECONCILE_MS) {
+    await step(async () => {
+      const chain = await log.askChain();
+      await readNew(); // so the log reaches at least as far as what the chain just said
+      if (!state.behind) log?.settle(chain);
+    });
+  }
+  await step(async () => log?.nameCards(cards));
 }
 
 // Usernames from the pulls already counted, which are kept under each wallet's
@@ -182,12 +230,18 @@ function pack(sales, names, behind) {
 }
 
 if (RPC) {
+  let reached = false;
   try {
     await readNew();
     await nameCards();
+    reached = true;
   } catch (error) {
     save();
     console.log(`market: stopped early: ${error.message}`);
+  }
+  if (reached) {
+    await extendLog();
+    save();
   }
 } else {
   console.log('HELIUS_RPC_URL not set; publishing the sales already kept');
@@ -200,3 +254,4 @@ const behind = state.behind || 0;
 writeWhole(here('./data/market.json'), pack(all, names, behind));
 writeWhole(here('./data/market-recent.json'), pack(all.slice(0, RECENT), names, behind));
 console.log(`market: ${all.length} sales published; ${calls} calls`);
+withLog('publishing', (l) => l.publish({ known: cards, names, readThrough: state.readThrough, unread: behind }));

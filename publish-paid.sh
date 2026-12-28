@@ -21,8 +21,12 @@ fi
 [ -f "$WIN" ] && cp "$WIN" /tmp/paid/data/log-window.json
 [ -f "$PACKED" ] && cp "$PACKED" /tmp/paid/data/
 [ -f /tmp/slabs/slabs.json ] && cp /tmp/slabs/*.json /tmp/paid/data/
-# The newest sales, for the home page.
-[ -f data/market-recent.json ] && cp data/market-recent.json /tmp/paid/data/
+# The newest sales, for the home page, the open listings and the marketplace log's
+# newest. Before this run's first read they are written from what is kept (no calls).
+[ -f data/listings.json ] || env -u HELIUS_RPC_URL node market.mjs || true
+for f in market-recent listings market-log-recent; do
+  [ -f "data/$f.json" ] && cp "data/$f.json" /tmp/paid/data/
+done
 [ -f data/speculate.json ] || node speculate.mjs --from-saved || true
 [ -f data/speculate.json ] && cp data/speculate.json /tmp/paid/data/
 cd /tmp/paid

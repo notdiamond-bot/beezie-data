@@ -77,6 +77,11 @@ jobs:
         timeout-minutes: 5
         env:
           HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
+          # For the marketplace log (marketLog.mjs): older transactions read each run
+          # until all of it is in, back to July 2026 (a credit each, then nothing), and
+          # how often the open listings are checked against the chain (10 credits a check).
+          MARKET_BACKFILL: '250'
+          MARKET_RECONCILE_S: '900'
         run: node market.mjs
       - name: Save
         run: |
