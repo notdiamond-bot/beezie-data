@@ -77,12 +77,23 @@ jobs:
         timeout-minutes: 5
         env:
           HELIUS_RPC_URL: ${{ secrets.HELIUS_RPC_URL }}
-          # For the marketplace log (marketLog.mjs): older transactions read each run
+          PAID_BACKFILL_FROM: '2026-11-13T08:00:00Z'
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # For the marketplace log (marketLog.mjs): older transactions read each time
           # until all of it is in, back to July 2026 (a credit each, then nothing), and
           # how often the open listings are checked against the chain (10 credits a check).
-          MARKET_BACKFILL: '250'
+          MARKET_BACKFILL: '60'
           MARKET_RECONCILE_S: '900'
-        run: node market.mjs
+        # While there is history to read, three short parts with the labels read and
+        # published between them, so a label never waits for the whole of it.
+        run: |
+          node market.mjs
+          for part in 2 3; do
+            grep -q '"gaps":\[\]' kv/market_log_state.json && break
+            node paid.mjs || true
+            ./publish-paid.sh || true
+            node market.mjs
+          done
       - name: Save
         run: |
           git config user.name "beezie-data[bot]"
