@@ -42,10 +42,16 @@ try {
   console.log(`recount not done: ${error.message}`);
 }
 
-// A first run backfills a few claws at a time, so go round until all are counted.
+// A first run backfills a few claws at a time, so go round until all are counted. A
+// claw whose feed can't be read that far back stays uncounted however often it is
+// asked, so once two passes in a row change nothing the rest is left for the next run.
 const LIMIT_MS = 20 * 60_000;
-for (let pass = 1; pass <= 40 && Date.now() - started < LIMIT_MS; pass += 1) {
-  const { pending, errors } = await catchUp(claws);
+let left = Infinity;
+let idle = 0;
+for (let pass = 1; pass <= 40 && idle < 2 && Date.now() - started < LIMIT_MS; pass += 1) {
+  const { added, pending, errors } = await catchUp(claws);
+  idle = !added && pending >= left ? idle + 1 : 0;
+  left = pending;
   console.log(`pass ${pass}: ${pending} claws still to count${errors?.length ? `, errors: ${errors.join('; ')}` : ''}`);
   if (!pending) break;
 }
